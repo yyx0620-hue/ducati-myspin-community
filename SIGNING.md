@@ -2,6 +2,8 @@
 
 > 一句话：**本仓库只给源码，不给 IPA；签名用你自己的 Apple ID，MFi 身份也必须是你自己的。**
 
+![能力对照：免费自签可用 vs 需自持 MFi 身份](docs/images/ducati-capability-zh.png)
+
 ## 0. 先认清两件事（别混）
 
 | 能力 | 需要什么 | 免费 Apple ID 能不能用 |
