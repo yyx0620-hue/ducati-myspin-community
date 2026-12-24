@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 自签与安装指南
+    url: https://github.com/yyx0620-hue/ducati-myspin-community/blob/main/SIGNING.md
+    about: 签名、覆盖升级、7 天过期、常见报错；先看这里再提问
+  - name: 免责声明与边界
+    url: https://github.com/yyx0620-hue/ducati-myspin-community/blob/main/DISCLAIMER.md
+    about: 非官方、禁止商用、不含密钥、不分发安装包
