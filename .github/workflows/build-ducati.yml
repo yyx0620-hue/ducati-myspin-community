@@ -1,0 +1,119 @@
+# CarWithin v1.1.2 + Ducati mySPIN 适配版 —— unsigned IPA 云端编译
+#
+# 与 build-structure-test.yml 的区别：
+#   1. 允许（并要求）Ducati mySPIN 模块存在
+#   2. 产物不含任何 MFi 身份材料（证书/私钥一律不入库、不进 CI 产物）
+#      ——「启动本机 CarPlay / EA 会话」需要你自己持有的 MFi 身份，见 SIGNING.md
+#
+# 只编译、不签名，产物交给 SideInstaller / Sideloadly 自签安装。
+
+name: CarWithin Ducati mySPIN unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'ducati-*'
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Verify Ducati module present
+        run: |
+          echo "=== HEAD ==="
+          git rev-parse HEAD
+          for f in App/DucatiMySpinOutput.swift App/MotorcycleProfile.swift App/NativeReceiver.swift; do
+            test -f "$f" || { echo "ERROR: 缺少 $f"; exit 1; }
+          done
+          grep -q 'ducatiMySpin' App/NativeReceiver.swift || { echo "ERROR: NativeReceiver 未接入 mySPIN 输出"; exit 1; }
+          grep -q 'ducatiMTSV4S' App/MotorcycleProfile.swift || { echo "ERROR: 车型入口缺失"; exit 1; }
+          echo "OK: mySPIN 模块与车型入口就位"
+          echo "=== Build40 直连诊断模块 ==="
+          for f in App/DucatiLinkSession.swift App/DucatiLinkWlanJoiner.swift; do
+            test -f "$f" || { echo "ERROR: 缺少 $f"; exit 1; }
+          done
+          grep -q 'com.bosch.myspin' App/Info.plist || { echo "ERROR: Info.plist 未声明 mySPIN EA 协议"; exit 1; }
+          echo "OK: Build40 EA 诊断模块就位"
+          echo "=== 确认仓库内没有 MFi 身份材料 ==="
+          for f in App/BundledIdentity/certificate.p7b App/BundledIdentity/leaf.cer App/BundledIdentity/private.x963; do
+            if [ -e "$f" ]; then echo "ERROR: 仓库内出现身份材料 $f，必须移除"; exit 1; fi
+          done
+          echo "OK: 未发现身份材料"
+
+      - name: Show build config (pre-flight)
+        run: |
+          echo "Bundle IDs:"; grep -oE 'PRODUCT_BUNDLE_IDENTIFIER = [^;]*' TDSCarKit.xcodeproj/project.pbxproj | sort -u
+          echo "Deployment targets:"; grep -oE 'IPHONEOS_DEPLOYMENT_TARGET = [^;]*' TDSCarKit.xcodeproj/project.pbxproj | sort -u
+
+      - name: Generate Xcode project (official script)
+        run: python3 Tools/generate_project.py
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: Build unsigned iphoneos archive
+        run: |
+          mkdir -p build
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/TDSCarKit.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean archive 2>&1 | tee build/xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          BUILD=$(plutil -extract CFBundleVersion raw -o - App/Info.plist)
+          APP=$(find build/TDSCarKit.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)
+          echo "APP=$APP · build=$BUILD"
+          test -n "$APP" || { echo "未找到 .app"; exit 1; }
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          IPA="build/CarWithin-1.1.2-Build${BUILD}-unsigned.ipa"
+          rm -f "$IPA"
+          (cd build && zip -qry "$(basename "$IPA")" Payload)
+          shasum -a 256 "$IPA"
+
+      - name: IPA structure check
+        run: |
+          set -euo pipefail
+          BUILD=$(plutil -extract CFBundleVersion raw -o - App/Info.plist)
+          IPA="build/CarWithin-1.1.2-Build${BUILD}-unsigned.ipa"
+          echo "=== Bundle ID ==="; unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract CFBundleIdentifier raw -o - -
+          echo "=== Version / Build ==="
+          unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract CFBundleShortVersionString raw -o - -
+          unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract CFBundleVersion raw -o - -
+          echo "=== EA 协议声明 ==="
+          unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract UISupportedExternalAccessoryProtocols raw -o - -
+          echo "=== 确认产物不含 MFi 身份材料 ==="
+          for f in certificate.p7b leaf.cer private.x963; do
+            if unzip -l "$IPA" | grep -q "$f"; then echo "ERROR: 产物意外包含 $f"; exit 1; else echo "OK: 不含 $f"; fi
+          done
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-DucatiMySpin-unsigned-IPA
+          path: build/CarWithin-1.1.2-Build*-unsigned.ipa
+          retention-days: 90
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log-ducati
+          path: build/xcodebuild.log
+          retention-days: 30

@@ -1,0 +1,97 @@
+# CarWithin 官方原版 v1.1.2 —— 结构验证版 unsigned IPA 云端编译
+# 部署路径：.github/workflows/build-structure-test.yml
+#
+# 重要：此 workflow 只编译，不签名，不接触任何 Apple ID 密码/证书私钥。
+# 产物是 unsigned IPA，供手机端 SideInstaller 自行签名安装。
+
+name: CarWithin StructureTest unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'structure-test-*'
+
+jobs:
+  build:
+    runs-on: macos-15          # Xcode 15+ / iOS SDK 17+，覆盖项目 16.0/16.2 deployment target
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}   # 锁定实际上传 commit（纯官方源码 + 本 workflow），可审计
+
+      - name: Verify clean baseline (no Ducati code)
+        run: |
+          echo "=== HEAD ==="
+          git rev-parse HEAD
+          echo "=== 禁止 Ducati 文件出现 ==="
+          if find . -iname '*ducati*' -not -path './.git/*' | grep -q .; then
+            echo "ERROR: 检测到 Ducati 文件，本 workflow 只编译官方原版"; exit 1
+          fi
+          echo "OK: 无 Ducati 文件"
+
+      - name: Show build config (pre-flight)
+        run: |
+          echo "Bundle IDs:"; grep -oE 'PRODUCT_BUNDLE_IDENTIFIER = [^;]*' TDSCarKit.xcodeproj/project.pbxproj | sort -u
+          echo "Deployment targets:"; grep -oE 'IPHONEOS_DEPLOYMENT_TARGET = [^;]*' TDSCarKit.xcodeproj/project.pbxproj | sort -u
+          echo "Team IDs:"; grep -oE 'DEVELOPMENT_TEAM = [^;]*' TDSCarKit.xcodeproj/project.pbxproj | sort -u
+          echo "Entitlements:"; cat App/TDSCarKit.entitlements
+
+      - name: Generate Xcode project (official script)
+        run: python3 Tools/generate_project.py
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: Build unsigned iphoneos archive
+        run: |
+          mkdir -p build
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/TDSCarKit.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean archive 2>&1 | tee build/xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build/TDSCarKit.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)
+          echo "APP=$APP"
+          test -n "$APP" || { echo "未找到 .app"; exit 1; }
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry CarWithin-Official-1.1.2-StructureTest-unsigned.ipa Payload
+          cd ..
+          shasum -a 256 build/CarWithin-Official-1.1.2-StructureTest-unsigned.ipa
+
+      - name: IPA structure check
+        run: |
+          set -euo pipefail
+          IPA=build/CarWithin-Official-1.1.2-StructureTest-unsigned.ipa
+          echo "=== 主 App ==="; unzip -l "$IPA" | grep -E 'Payload/[^/]+\.app/Info.plist' | head
+          echo "=== Bundle ID ==="; unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract CFBundleIdentifier raw -o - -
+          echo "=== Version ==="; unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract CFBundleShortVersionString raw -o - -
+          echo "=== 禁止 Ducati ==="; if unzip -l "$IPA" | grep -qi ducati; then echo "ERROR: IPA 含 Ducati 文件"; exit 1; else echo "OK: 无 Ducati 文件"; fi
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-StructureTest-unsigned-IPA
+          path: build/CarWithin-Official-1.1.2-StructureTest-unsigned.ipa
+          retention-days: 90
+
+      - name: Upload build log
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+          retention-days: 90

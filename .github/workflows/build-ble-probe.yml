@@ -1,0 +1,87 @@
+name: Ducati BLE Probe standalone unsigned IPA
+
+# 独立的诊断 App 构建：只编 ProbeApp/DucatiBLEProbe.xcodeproj，
+# 不触碰 TDSCarKit 主工程、不改任何稳定分支、不合并。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show build config (pre-flight)
+        run: |
+          set -euo pipefail
+          echo "Branch: $(git rev-parse --abbrev-ref HEAD)"
+          echo "SHA: $(git rev-parse HEAD)"
+          echo "Bundle IDs:"; grep -oE 'PRODUCT_BUNDLE_IDENTIFIER = [^;]*' ProbeApp/DucatiBLEProbe.xcodeproj/project.pbxproj | sort -u
+          echo "Deployment targets:"; grep -oE 'IPHONEOS_DEPLOYMENT_TARGET = [^;]*' ProbeApp/DucatiBLEProbe.xcodeproj/project.pbxproj | sort -u
+          ls -la ProbeApp/App
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build unsigned archive
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild \
+            -project ProbeApp/DucatiBLEProbe.xcodeproj \
+            -scheme DucatiBLEProbe \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/DucatiBLEProbe.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean archive 2>&1 | tee build/xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build/DucatiBLEProbe.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)
+          echo "APP=$APP"
+          test -n "$APP" || { echo "未找到 .app"; exit 1; }
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry DucatiBLEProbe-1.0.0-unsigned.ipa Payload
+          cd ..
+          shasum -a 256 build/DucatiBLEProbe-1.0.0-unsigned.ipa
+
+      - name: IPA structure check
+        run: |
+          set -euo pipefail
+          IPA=build/DucatiBLEProbe-1.0.0-unsigned.ipa
+          echo "=== Bundle ID ==="; unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract CFBundleIdentifier raw -o - -
+          echo "=== Display name ==="; unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract CFBundleDisplayName raw -o - -
+          echo "=== Version ==="; unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract CFBundleShortVersionString raw -o - -
+          echo "=== 蓝牙用途说明 ==="; unzip -p "$IPA" 'Payload/*.app/Info.plist' | plutil -extract NSBluetoothAlwaysUsageDescription raw -o - -
+          echo "=== 确认不含 MFi 身份材料 ==="
+          for f in certificate.p7b leaf.cer private.x963; do
+            if unzip -l "$IPA" | grep -q "$f"; then echo "ERROR: 意外包含 $f"; exit 1; else echo "OK: 不含 $f"; fi
+          done
+          echo "=== 可执行文件 ==="; unzip -l "$IPA" | grep 'Payload/.*\.app/DucatiBLEProbe' || { echo "ERROR: 缺可执行文件"; exit 1; }
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DucatiBLEProbe-unsigned-IPA
+          path: build/DucatiBLEProbe-1.0.0-unsigned.ipa
+          retention-days: 90
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log-ble-probe
+          path: build/xcodebuild.log
+          retention-days: 30
